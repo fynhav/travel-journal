@@ -398,7 +398,7 @@ img.big{width:100%;max-height:45vh;object-fit:contain;border-radius:16px;backgro
 'use strict';
 // ---------- config ----------
 const MODEL = 'claude-haiku-5-5';
-const APP_VERSION = '2026-12-05.30'; // bump on every release; the Check for updates button compares against it
+const APP_VERSION = '2026-12-05.32'; // bump on every release; the Check for updates button compares against it
 const FIXED = [
  "What's the first thing you remember about arriving here?",
  "What did it smell, sound and taste like?",
@@ -1477,10 +1477,20 @@ ${st('road', sty.road, 5)}${st('bus', sty.bus, 5)}${st('sail', sty.sail, 5)}${st
 <Folder><name>Route</name>${legs}</Folder>
 <gx:Tour><name>Fly the route</name><gx:Playlist>${tour}</gx:Playlist></gx:Tour>
 </Document></kml>`;
-  const file = new File([kml], 'travel-route.kml', { type: 'application/vnd.google-earth.kml+xml' });
-  if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: name }); return; } catch (err) { if (err.name === 'AbortError') return; } }
-  downloadBlob(file, 'travel-route.kml'); toast(`Route saved: ${P.filter(q => !q.pass).length} stops, ${P.length - 1} legs`);
+  KML.text = kml; KML.n = P.filter(q => !q.pass).length; KML.legs = P.length - 1; // nothing is shared automatically: the share sheet on iPhone can pass on just a title and drop the file
+  openSheet(`<h2 style="margin:0 0 6px">Route for Google Earth</h2>
+    <p class="hint" style="margin-top:0">${KML.n} stops, ${KML.legs} legs, ${Math.round(kml.length / 1024)} KB. Choose how to get it off the phone:</p>
+    <div class="btns" style="flex-direction:column;align-items:stretch">
+      <button class="btn pri" data-act="kml-save">Save to Files (.kml)</button>
+      <button class="btn" data-act="kml-share">Share or AirDrop the file…</button>
+      <button class="btn" data-act="kml-copy">Copy as text</button></div>
+    <p class="hint">After <b>Save to Files</b>, find “travel-route.kml” in the Files app (Downloads, or this app's folder) and AirDrop it to your Mac. In Google Earth: File → Import KML file. Pasting the copied text into a new file named <b>route.kml</b> works too.</p>`);
 }
+const KML = { text: '', n: 0, legs: 0, file() { return new File([this.text], 'travel-route.kml', { type: 'application/vnd.google-earth.kml+xml' }); },
+  save() { downloadBlob(this.file(), 'travel-route.kml'); toast(`Saved travel-route.kml (${Math.round(this.text.length / 1024)} KB)`); },
+  async share() { const f = this.file(); if (!(navigator.canShare && navigator.canShare({ files: [f] }))) { toast('Sharing files is not available here. Use Save to Files'); return; }
+    try { await navigator.share({ files: [f] }); } catch (err) { if (err.name !== 'AbortError') toast('Could not open the share sheet. Use Save to Files'); } }, // no title or text: those can replace the file
+  async copy() { try { await navigator.clipboard.writeText(this.text); toast('Copied. Paste it into a text file named route.kml'); } catch { toast('Could not copy. Use Save to Files'); } } };
 
 async function exportBook() {
   flush();
@@ -3036,6 +3046,9 @@ document.addEventListener('click', async ev => {
     case 'share': shareChapter(e); break;
     case 'export-book': exportBook(); break;
     case 'export-kml': exportKml(); break;
+    case 'kml-save': KML.save(); break;
+    case 'kml-share': KML.share(); break;
+    case 'kml-copy': KML.copy(); break;
     case 'backup': backup(); break;
     case 'lock-now': Lock.stay = false; DB.del('meta', 'staykey').catch(() => {}).then(() => Lock.lock()); break;
     case 'erase': Lock.erase(); break;
