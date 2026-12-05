@@ -399,7 +399,7 @@ img.big{width:100%;max-height:45vh;object-fit:contain;border-radius:16px;backgro
 'use strict';
 // ---------- config ----------
 const MODEL = 'claude-haiku-5-5';
-const APP_VERSION = '2026-11-15.30'; // bump on every release; the Check for updates button compares against it
+const APP_VERSION = '2026-12-05.31'; // bump on every release; the Check for updates button compares against it
 const FIXED = [
  "What's the first thing you remember about arriving here?",
  "What did it smell, sound and taste like?",
@@ -1177,7 +1177,9 @@ function openSettings() {
       <div class="btns">${Sync.cfg ? '<button class="btn pri" data-act="sync-now">Save now</button><button class="btn" data-act="sync-code">Show sync code</button>' : '<button class="btn pri" data-act="sync-on">Turn on cloud copy</button>'}</div></section>
     <section class="sec"><h2>The book</h2>
       <p class="hint" style="margin-top:0">Every chapter, all photos and a prompt for Claude, in one zip. This one is not encrypted, so it can be read by Claude.</p>
-      <div class="btns"><button class="btn" data-act="export-book">Export whole book</button></div></section>
+      <div class="btns"><button class="btn" data-act="export-book">Export whole book</button></div>
+      <p class="hint" style="margin-top:14px">Your route as a Google Earth file: every stop with its dates, the road, boat and flight lines from the 3D map, and a ready-made “Fly the route” tour.</p>
+      <div class="btns"><button class="btn" data-act="export-kml">Route for Google Earth (.kml)</button></div></section>
     <section class="sec"><h2>App version</h2>
       <p class="hint" style="margin-top:0">Version ${APP_VERSION}. The app looks for updates by itself when you have signal. To check right now, tap below.</p>
       <div class="btns"><button class="btn" data-act="check-update">Check for updates</button></div><p class="hint" id="updMsg"></p></section>
@@ -1569,6 +1571,52 @@ async function shareChapter(e) {
     downloadBlob(await zip.generateAsync({ type: 'blob' }), `chapter-${pad2(n)}.zip`);
   } else downloadBlob(files[0], files[0].name);
 }
+// ---------- route for Google Earth: the same stops and lines as the 3D map, as a .kml file ----------
+async function exportKml() {
+  flush(); MapV.compute();
+  try { await G3.three(); } catch (err) { toast(err.message || 'Needs the 3D engine, which loads once while online'); return; } // the lines come from the same code as the 3D map
+  const P = MapV.pts; if (!P.length) { toast('No places with a map position yet'); return; }
+  const x = esc, nd = d => d ? new Date(d + 'T12:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+  const plus1 = d => { const t = new Date(d + 'T12:00'); t.setDate(t.getDate() + 1); return iso(t); };
+  const co = (ll, alt) => `${ll[1].toFixed(6)},${ll[0].toFixed(6)},${Math.round(alt || 0)}`; // KML wants lon,lat,altitude
+  const span = (a, b) => a ? `<TimeSpan><begin>${a}</begin>${b ? `<end>${b}</end>` : ''}</TimeSpan>` : '';
+  const stat = d => (d.days || 1) > 1 ? `${nd(d.start)} to ${nd(d.end)} (${d.days} days)` : nd(d.start);
+  const bearing = (a, b) => { const r = Math.PI / 180, y = Math.sin((b[1] - a[1]) * r) * Math.cos(b[0] * r), z = Math.cos(a[0] * r) * Math.sin(b[0] * r) - Math.sin(a[0] * r) * Math.cos(b[0] * r) * Math.cos((b[1] - a[1]) * r); return (Math.atan2(y, z) / r + 360) % 360; };
+  const sty = { road: 'ff2f56b5', bus: 'ff2f56b5', sail: 'ff867f2f', fly: 'ff4f8fe0' }; // KML colours are aabbggrr
+  let stops = '', legs = '', tour = '', all = [];
+  P.forEach((d, i) => {
+    stops += `<Placemark><name>${x(d.pass ? d.place : (d.num + '. ' + d.place))}</name><description><![CDATA[${x(d.country)}<br>${x(stat(d))}]]></description><styleUrl>#${d.pass ? 'pass' : 'stop'}</styleUrl>${span(d.start, d.end ? plus1(d.end) : '')}<Point><coordinates>${co(d.ll)}</coordinates></Point></Placemark>\n`;
+    all.push(d.ll);
+    if (i === 0) tour += `<gx:FlyTo><gx:duration>5</gx:duration><gx:flyToMode>smooth</gx:flyToMode><LookAt><longitude>${d.ll[1]}</longitude><latitude>${d.ll[0]}</latitude><range>20000</range><tilt>55</tilt><heading>0</heading></LookAt></gx:FlyTo><gx:Wait><gx:duration>2</gx:duration></gx:Wait>\n`;
+    if (i === 0) return;
+    const a = P[i - 1], km = Math.round(MapV.legKm(i)), parts = G3.sample(i), modes = [...new Set(parts.map(q => pk(q)))];
+    const label = modes.map(m => MODES[m][1]).join(' + ');
+    parts.forEach((q, k) => {
+      const fly = q.m === 'fly', pts = q.pts, dkm = km / Math.max(1, parts.length), peak = fly ? Math.max(1500, Math.min(11000, dkm * 25)) : 0;
+      const cs = pts.map((ll, j) => co(ll, fly ? Math.sin(Math.PI * j / Math.max(1, pts.length - 1)) * peak : 0)).join(' ');
+      legs += `<Placemark><name>${x(a.place + ' → ' + d.place)}${parts.length > 1 ? ` (part ${k + 1})` : ''}</name><description><![CDATA[${x(MODES[pk(q)][1])} · about ${km} km${parts.length > 1 ? ' for the whole leg' : ''}<br>${x(label)}]]></description><styleUrl>#${pk(q)}</styleUrl>${span(a.end || a.start, d.start)}<LineString>${fly ? '<altitudeMode>relativeToGround</altitudeMode>' : '<tessellate>1</tessellate><altitudeMode>clampToGround</altitudeMode>'}<coordinates>${cs}</coordinates></LineString></Placemark>\n`;
+      all.push(...pts);
+    });
+    const mid = parts[Math.floor(parts.length / 2)].pts, mp = mid[Math.floor(mid.length / 2)], hd = bearing(a.ll, d.ll);
+    tour += `<gx:FlyTo><gx:duration>${Math.min(8, 3 + km / 150).toFixed(1)}</gx:duration><gx:flyToMode>smooth</gx:flyToMode><LookAt><longitude>${mp[1].toFixed(5)}</longitude><latitude>${mp[0].toFixed(5)}</latitude><range>${Math.round(Math.max(30000, km * 1600))}</range><tilt>35</tilt><heading>${hd.toFixed(0)}</heading></LookAt></gx:FlyTo>\n`
+      + `<gx:FlyTo><gx:duration>4</gx:duration><gx:flyToMode>smooth</gx:flyToMode><LookAt><longitude>${d.ll[1]}</longitude><latitude>${d.ll[0]}</latitude><range>20000</range><tilt>55</tilt><heading>${hd.toFixed(0)}</heading></LookAt></gx:FlyTo><gx:Wait><gx:duration>2</gx:duration></gx:Wait>\n`;
+  });
+  const st = (id, c, w) => `<Style id="${id}"><LineStyle><color>${c}</color><width>${w}</width></LineStyle></Style>`;
+  const ico2 = (id, sc, c) => `<Style id="${id}"><IconStyle><color>${c}</color><scale>${sc}</scale><Icon><href>http://maps.google.com/mapfiles/kml/shapes/placemark_circle.png</href></Icon></IconStyle><LabelStyle><scale>${sc > 1 ? 1 : .7}</scale></LabelStyle></Style>`;
+  const name = 'Travel journal route', last = P[P.length - 1], first = P[0];
+  const kml = `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2">
+<Document><name>${name}</name><description>${x(first.place)} to ${x(last.place)}, ${P.filter(q => !q.pass).length} stops. Exported ${nd(iso(new Date()))}.</description>
+${st('road', sty.road, 5)}${st('bus', sty.bus, 5)}${st('sail', sty.sail, 5)}${st('fly', sty.fly, 4)}${ico2('stop', 1.2, 'ff2f56b5')}${ico2('pass', .8, 'ff7f8fa0')}
+<Folder><name>Stops</name>${stops}</Folder>
+<Folder><name>Route</name>${legs}</Folder>
+<gx:Tour><name>Fly the route</name><gx:Playlist>${tour}</gx:Playlist></gx:Tour>
+</Document></kml>`;
+  const file = new File([kml], 'travel-route.kml', { type: 'application/vnd.google-earth.kml+xml' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: name }); return; } catch (err) { if (err.name === 'AbortError') return; } }
+  downloadBlob(file, 'travel-route.kml'); toast(`Route saved: ${P.filter(q => !q.pass).length} stops, ${P.length - 1} legs`);
+}
+
 async function exportBook() {
   flush();
   if (!S.entries.length) { toast('No chapters yet'); return; }
@@ -2968,7 +3016,7 @@ const G3 = {
 const mapHTML = () => `<div class="mapscreen">
   <header class="top c"><div class="row"><div class="hside"><button class="cbtn" data-act="map-back" aria-label="Back">${ico('back', 20)}</button></div><div class="tt"><div class="eyebrow">Latin America</div><h1>Trip map</h1></div><div class="hside r"><button class="g3btn" data-act="g3-open" aria-label="Show the trip in 3D">${ico('globe', 20, '#fff', 1.9)}3D</button></div></div></header>
   <div id="mapbox"><svg id="mapsvg" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="none" aria-hidden="true"><g id="land"></g><path id="rt0" class="rt0" fill="none"/><path id="rt1" class="rt1" fill="none"/><path id="rf1" class="rf1" fill="none"/><path id="rs1" class="rs1" fill="none"/></svg><div id="mappins"></div><div id="mapnote"></div>
-    <div class="mapctl"><button class="cbtn" data-act="map-in" aria-label="Zoom in">${ico('plus', 18)}</button><button class="cbtn" data-act="map-out" aria-label="Zoom out">${ico('minus', 18)}</button><button class="cbtn" data-act="map-fit" aria-label="Show everything">${ico('fit', 18)}</button></div></div>
+    <div class="mapctl"><button class="cbtn" data-act="map-in" aria-label="Zoom in">${ico('plus', 18)}</button><button class="cbtn" data-act="map-out" aria-label="Zoom out">${ico('minus', 18)}</button><button class="cbtn" data-act="map-fit" aria-label="Show everything">${ico('fit', 18)}</button><button class="cbtn" data-act="export-kml" aria-label="Route for Google Earth" style="font-size:10px;font-weight:700">KML</button></div></div>
   <div class="mapcard" id="mapcard"></div></div>`;
 
 // ---------- events ----------
@@ -3127,6 +3175,7 @@ document.addEventListener('click', async ev => {
     }
     case 'share': shareChapter(e); break;
     case 'export-book': exportBook(); break;
+    case 'export-kml': exportKml(); break;
     case 'backup': backup(); break;
     case 'erase': Lock.erase(); break;
     case 'forgot': Lock.setMode('recover'); break;
